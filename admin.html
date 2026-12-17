@@ -167,7 +167,7 @@ td small { display: block; color: var(--muted); }
     <div class="sechead"><h2>Seguridad: intentos de acceso</h2><button class="mini" id="unbanAll" type="button" hidden>Desbloquear todos</button></div>
     <div class="tablewrap">
       <table style="min-width:640px">
-        <thead><tr><th>Estado</th><th>Lugar</th><th>Dispositivo</th><th>Último intento</th><th></th></tr></thead>
+        <thead><tr><th>Estado</th><th>País</th><th>Dispositivo</th><th>Último intento</th><th></th></tr></thead>
         <tbody id="bans"></tbody>
       </table>
     </div>
@@ -178,18 +178,7 @@ td small { display: block; color: var(--muted); }
     <div class="sechead"><h2>Conversaciones</h2></div>
     <p class="filter" id="msgFilter"></p>
     <div id="msgs"></div>
-    <p class="note">Los mensajes se guardan 30 días. El «usuario» es la huella de una conexión: si varias personas comparten internet (casa, colegio, datos móviles), una sanción les afecta a todas.</p>
-  </div>
-
-  <div class="card" style="margin-bottom:14px">
-    <div class="sechead"><h2>Cuentas registradas</h2></div>
-    <div class="tablewrap">
-      <table style="min-width:760px">
-        <thead><tr><th>Usuario</th><th>Correo</th><th>Creada</th><th>Última vez</th><th>Ubicación (≈1 km)</th><th></th></tr></thead>
-        <tbody id="accounts"></tbody>
-      </table>
-    </div>
-    <p class="soft" style="margin:10px 0 0">Solo tienen ubicación quienes la han autorizado. Está redondeada a una zona de unos 1 km.</p>
+    <p class="note">Los mensajes se guardan 7 días. El «usuario» es la huella de una conexión: si varias personas comparten internet (casa, colegio, datos móviles), una sanción les afecta a todas.</p>
   </div>
 
   <div class="card" style="margin-bottom:14px">
@@ -206,7 +195,7 @@ td small { display: block; color: var(--muted); }
     <h2>Últimas sesiones</h2>
     <div class="tablewrap">
       <table>
-        <thead><tr><th>Última actividad</th><th>Lugar</th><th>Dispositivo</th><th>Pantalla</th><th>Tiempo</th><th>Págs.</th><th>Msgs.</th><th>Origen</th><th>Visitante</th></tr></thead>
+        <thead><tr><th>Última actividad</th><th>Lugar</th><th>Dispositivo</th><th>Idioma</th><th>Tiempo</th><th>Págs.</th><th>Msgs.</th><th>Origen</th><th>Visitante</th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
     </div>
@@ -327,16 +316,11 @@ td small { display: block; color: var(--muted); }
       feats.push({ k: "Mensajes totales", n: f.total || 0 });
     }
     rank(b, "Países", (d.countries || []).map(function (x) { return { k: x.k === "(desconocido)" ? x.k : country(x.k), n: x.n }; }));
-    rank(b, "Ciudades", d.cities);
     rank(b, "Dispositivos", d.devices);
-    rank(b, "Modelos de móvil", d.models);
     rank(b, "Sistemas operativos", d.systems);
     rank(b, "Navegadores", d.browsers);
     rank(b, "Origen del tráfico", d.referrers);
     rank(b, "Idiomas del navegador", d.languages);
-    rank(b, "Tamaños de pantalla", d.screens);
-    rank(b, "Zonas horarias", d.timezones);
-    rank(b, "Operadores de internet", d.isps);
     rank(b, "Modelo elegido", (d.tiers || []).map(function (x) { return { k: tierName[x.k] || x.k, n: x.n }; }));
     rank(b, "Funciones usadas", feats);
 
@@ -356,9 +340,9 @@ td small { display: block; color: var(--muted); }
         return c;
       };
       td(when(s.last_ts), s.first_ts ? "inició " + new Date(s.first_ts).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" }) : "");
-      td(s.city ? s.city + (s.country ? ", " + country(s.country) : "") : (country(s.country) || "—"), s.isp || "");
-      td((s.model ? s.model : s.device) + " · " + s.os + (s.osv ? " " + s.osv : ""), s.browser + (s.bver ? " " + s.bver : "") + (s.model ? " · " + s.device : ""));
-      td(s.screen || "—", s.lang + (s.tz ? " · " + s.tz : ""));
+      td(country(s.country) || "—");
+      td(s.device + " · " + s.os, s.browser);
+      td(s.lang || "—");
       td(fmtDur(s.dur));
       td(String(s.pages));
       td(String(s.msgs), s.voice ? s.voice + " de voz" : "");
@@ -388,8 +372,7 @@ td small { display: block; color: var(--muted); }
       st.appendChild(el("span", "tag" + (x.banned ? " bad" : ""), x.banned ? "Bloqueado" : x.fails + " fallo" + (x.fails === 1 ? "" : "s")));
       tr.appendChild(st);
       var pl = document.createElement("td");
-      pl.appendChild(document.createTextNode(x.city ? x.city + (x.country ? ", " + country(x.country) : "") : (country(x.country) || "—")));
-      pl.appendChild(el("small", "", x.isp || ""));
+      pl.appendChild(document.createTextNode(country(x.country) || "—"));
       tr.appendChild(pl);
       var dv = document.createElement("td");
       dv.appendChild(document.createTextNode(x.ua || "—"));
@@ -423,7 +406,7 @@ td small { display: block; color: var(--muted); }
       tr.appendChild(st);
       var us = document.createElement("td");
       us.appendChild(document.createTextNode(b.h));
-      us.appendChild(el("small", "", (b.city ? b.city + (b.country ? ", " + country(b.country) : "") : country(b.country)) + (b.dev ? " · " + b.dev : "")));
+      us.appendChild(el("small", "", country(b.country) + (b.dev ? " · " + b.dev : "")));
       tr.appendChild(us);
       tr.appendChild(el("td", "msg", b.text || "—"));
       tr.appendChild(el("td", "", when(b.ts)));
@@ -446,48 +429,6 @@ td small { display: block; color: var(--muted); }
       all.addEventListener("click", function () { userFilter = ""; renderMod(); });
       f.appendChild(all);
     }
-    var umap = {};
-    (d.users || []).forEach(function (u) { umap[u.name] = u; });
-    function mapLink(u, cls) {
-      var ml = el("a", cls || "dmeta", "📍 " + Number(u.lat).toFixed(2) + ", " + Number(u.lon).toFixed(2) + (u.loc_src === "ip" ? " (por conexión)" : ""));
-      ml.href = "https://www.google.com/maps?q=" + u.lat + "," + u.lon;
-      ml.target = "_blank"; ml.rel = "noopener noreferrer";
-      ml.addEventListener("click", function (ev) { ev.stopPropagation(); });
-      return ml;
-    }
-    var ab = $("accounts");
-    ab.textContent = "";
-    if (!(d.users || []).length) {
-      var ta = document.createElement("tr"), ca = el("td", "empty", "Todavía no hay cuentas.");
-      ca.colSpan = 6; ta.appendChild(ca); ab.appendChild(ta);
-    }
-    (d.users || []).forEach(function (u) {
-      var tr = document.createElement("tr");
-      tr.appendChild(el("td", "", u.name));
-      tr.appendChild(el("td", "msg", u.email || "—"));
-      tr.appendChild(el("td", "", when(u.created)));
-      tr.appendChild(el("td", "", when(u.last_ts)));
-      var tdl = document.createElement("td");
-      if (u.lat != null && u.lon != null) tdl.appendChild(mapLink(u, ""));
-      else tdl.appendChild(document.createTextNode("—"));
-      tr.appendChild(tdl);
-      var tda = el("td", "acts");
-      var rs = el("button", "mini warn", "Restablecer contraseña"); rs.type = "button";
-      rs.addEventListener("click", function () {
-        if (!window.confirm("¿Restablecer la contraseña de " + u.name + "? Se cerrará su sesión y tendrás que pasarle la nueva.")) return;
-        adminUser({ action: "reset", name: u.name }, function (d) {
-          window.prompt("Contraseña temporal de " + u.name + " (cópiala y pásasela; podrá cambiarla en «Tu cuenta»):", d.temp);
-        });
-      });
-      var dl = el("button", "mini danger", "Eliminar"); dl.type = "button";
-      dl.addEventListener("click", function () {
-        if (!window.confirm("¿Eliminar la cuenta de " + u.name + " y sus mensajes? No se puede deshacer.")) return;
-        adminUser({ action: "delete", name: u.name }, function () { load(); });
-      });
-      tda.appendChild(rs); tda.appendChild(dl); tr.appendChild(tda);
-      ab.appendChild(tr);
-    });
-
     var mb = $("msgs");
     mb.textContent = "";
     if (!msgs.length) { mb.appendChild(el("p", "empty", "Todavía no hay mensajes guardados.")); return; }
@@ -495,10 +436,10 @@ td small { display: block; color: var(--muted); }
     /* 1) agrupar por dispositivo (huella + dispositivo) y 2) por conversación */
     var devs = {}, order = [];
     msgs.slice().sort(function (x, y) { return x.ts - y.ts; }).forEach(function (m) {
-      var k = m.uname ? "u:" + m.uname : m.h + "|" + (m.dev || "");
+      var k = m.h;
       var g = devs[k];
       if (!g) {
-        g = devs[k] = { key: k, h: m.h, uname: m.uname || "", dev: m.dev || "Dispositivo desconocido", city: m.city, country: m.country, convs: [], byCid: {}, last: 0, count: 0 };
+        g = devs[k] = { key: k, h: m.h, convs: [], byCid: {}, last: 0, count: 0 };
         order.push(g);
       }
       var cid = m.cid || "", c = cid ? g.byCid[cid] : null;
@@ -521,10 +462,8 @@ td small { display: block; color: var(--muted); }
       dd.className = "dev";
       keep(dd, "d:" + g.key, order.length === 1);
       var sm = document.createElement("summary");
-      sm.appendChild(el("span", "dtitle", g.uname ? "👤 " + g.uname : g.dev));
-      sm.appendChild(el("span", "dmeta", (g.uname ? g.dev + " · " : "") + (g.city ? g.city + (g.country ? ", " + country(g.country) : "") : country(g.country)) + " · " + g.convs.length + (g.convs.length === 1 ? " conversación" : " conversaciones") + " · " + g.count + (g.count === 1 ? " mensaje" : " mensajes") + " · " + when(g.last)));
-      var gu = g.uname && umap[g.uname];
-      if (gu && gu.lat != null && gu.lon != null) sm.appendChild(mapLink(gu));
+      sm.appendChild(el("span", "dtitle", "Conexión " + g.h));
+      sm.appendChild(el("span", "dmeta", g.convs.length + (g.convs.length === 1 ? " conversación" : " conversaciones") + " · " + g.count + (g.count === 1 ? " mensaje" : " mensajes")));
       var bk = byH[g.h];
       if (bk) sm.appendChild(el("span", "tag" + (bk.kind === "ban" ? " bad" : ""), bk.kind === "ban" ? "suspendido" : "avisado"));
       var ub = el("button", "userbtn", g.h);
@@ -583,18 +522,6 @@ td small { display: block; color: var(--muted); }
         if (!x.ok) { $("appErr").textContent = x.d.error || "No se pudo aplicar la acción."; return; }
         $("appErr").textContent = "";
         load();
-      }).catch(function () { $("appErr").textContent = "No se pudo conectar con el Worker."; });
-  }
-  function adminUser(payload, done) {
-    fetch(ENDPOINT + "/admin/users", {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: "Bearer " + getTok() },
-      body: JSON.stringify(payload)
-    }).then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, d: d }; }); })
-      .then(function (x) {
-        if (!x.ok) { $("appErr").textContent = x.d.error || "No se pudo aplicar la acción."; return; }
-        $("appErr").textContent = "";
-        if (done) done(x.d);
       }).catch(function () { $("appErr").textContent = "No se pudo conectar con el Worker."; });
   }
   function unban(payload) {
