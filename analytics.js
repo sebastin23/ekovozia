@@ -39,13 +39,10 @@
         if (h && h !== location.hostname) ref = h.replace(/^www\./, "");
       }
     } catch (e) {}
-    var tz = "";
-    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) {}
     return {
-      sid: sid, vid: vid, ret: ret, act: act, mdl: hints.mdl, osv: hints.osv,
+      sid: sid, vid: vid, ret: ret, act: act,
       path: location.pathname, ref: ref,
-      scr: (screen.width || 0) + "x" + (screen.height || 0),
-      lang: navigator.language || "", tz: tz
+      lang: navigator.language || ""
     };
   }
 
@@ -66,22 +63,8 @@
     } catch (e) {}
   }
 
-  /* Modelo del móvil y versión del sistema (solo Chrome/Edge/Android los ofrecen) */
-  function loadHints(cb) {
-    var done = false;
-    function fin() { if (!done) { done = true; cb(); } }
-    setTimeout(fin, 800);
-    try {
-      var uad = navigator.userAgentData;
-      if (uad && uad.getHighEntropyValues) {
-        uad.getHighEntropyValues(["model", "platformVersion"]).then(function (v) {
-          hints.mdl = v.model || "";
-          hints.osv = v.platformVersion || "";
-          fin();
-        }, fin);
-      } else fin();
-    } catch (e) { fin(); }
-  }
+  /* Ya no se recogen modelo de móvil ni versión del sistema */
+  function loadHints(cb) { cb(); }
 
   function start() {
     if (running) return;
