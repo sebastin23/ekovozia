@@ -1,6 +1,12 @@
 const ALLOWED_ORIGIN = "https://ekovozia.pages.dev";
-const VERSION = "worker 3.10";
+const VERSION = "worker 3.14";
+/* Web del hub de juegos (ARCADE-HUB). Se pueden añadir más separados por comas en la variable HUB_ORIGINS del Worker */
+const HUB_ORIGIN_DEFAULT = "https://sebastin23.github.io";
+function hubOrigins(env) {
+  return [HUB_ORIGIN_DEFAULT].concat(String((env && env.HUB_ORIGINS) || "").split(",").map((x) => x.trim()).filter(Boolean));
+}
 const MAX_FAILS = 4; /* intentos fallidos de clave antes de bloquear */
+const MSG_DAYS = 7; /* los mensajes guardados para moderación se borran a los 7 días */
 
 const TIERS = {
   basic: "openai/gpt-oss-20b",
@@ -299,28 +305,33 @@ function hit(map, key, max) {
   return e.n <= max;
 }
 
+/* Solo se guardan los datos mínimos: sin ubicación, sin cuentas, sin correo */
 const SCHEMA = [
-  "CREATE TABLE IF NOT EXISTS sessions (sid TEXT PRIMARY KEY, vid TEXT, first_ts INTEGER, last_ts INTEGER, dur INTEGER DEFAULT 0, pages INTEGER DEFAULT 0, msgs INTEGER DEFAULT 0, voice INTEGER DEFAULT 0, country TEXT, region TEXT, city TEXT, isp TEXT, tz TEXT, device TEXT, os TEXT, browser TEXT, screen TEXT, lang TEXT, ref TEXT, landing TEXT, ip_hash TEXT, recurrent INTEGER DEFAULT 0)",
+  "CREATE TABLE IF NOT EXISTS sessions (sid TEXT PRIMARY KEY, vid TEXT, first_ts INTEGER, last_ts INTEGER, dur INTEGER DEFAULT 0, pages INTEGER DEFAULT 0, msgs INTEGER DEFAULT 0, voice INTEGER DEFAULT 0, country TEXT, device TEXT, os TEXT, browser TEXT, lang TEXT, ref TEXT, landing TEXT, ip_hash TEXT, recurrent INTEGER DEFAULT 0)",
   "CREATE INDEX IF NOT EXISTS s_first ON sessions(first_ts)",
   "CREATE INDEX IF NOT EXISTS s_last ON sessions(last_ts)",
   "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, sid TEXT, vid TEXT, type TEXT, path TEXT, data TEXT)",
   "CREATE INDEX IF NOT EXISTS e_ts ON events(ts)",
-  "CREATE TABLE IF NOT EXISTS msgs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, h TEXT, sid TEXT, text TEXT, country TEXT, city TEXT, dev TEXT)",
+  "CREATE TABLE IF NOT EXISTS msgs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, h TEXT, sid TEXT, text TEXT)",
   "CREATE INDEX IF NOT EXISTS m_ts ON msgs(ts)",
-  "CREATE TABLE IF NOT EXISTS blocks (h TEXT PRIMARY KEY, kind TEXT, text TEXT, ts INTEGER, ack INTEGER DEFAULT 0, country TEXT, city TEXT, dev TEXT)",
-  "CREATE TABLE IF NOT EXISTS bans (h TEXT PRIMARY KEY, fails INTEGER DEFAULT 0, banned INTEGER DEFAULT 0, first_ts INTEGER, last_ts INTEGER, banned_ts INTEGER DEFAULT 0, country TEXT, city TEXT, isp TEXT, ua TEXT)",
-  "CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT, name_lc TEXT UNIQUE, salt TEXT, hash TEXT, created INTEGER, last_ts INTEGER, lat REAL, lon REAL, loc_ts INTEGER)",
-  "CREATE TABLE IF NOT EXISTS acc_sessions (th TEXT PRIMARY KEY, uid TEXT, ts INTEGER)",
+  "CREATE TABLE IF NOT EXISTS blocks (h TEXT PRIMARY KEY, kind TEXT, text TEXT, ts INTEGER, ack INTEGER DEFAULT 0, country TEXT)",
+  "CREATE TABLE IF NOT EXISTS bans (h TEXT PRIMARY KEY, fails INTEGER DEFAULT 0, banned INTEGER DEFAULT 0, first_ts INTEGER, last_ts INTEGER, banned_ts INTEGER DEFAULT 0, country TEXT, ua TEXT)",
+  "CREATE TABLE IF NOT EXISTS hub_errors (sig TEXT PRIMARY KEY, page TEXT, msg TEXT, file TEXT, line INTEGER, n INTEGER DEFAULT 1, first_ts INTEGER, last_ts INTEGER, ua TEXT)",
+  "CREATE INDEX IF NOT EXISTS he_last ON hub_errors(last_ts)",
 ];
 /* Columnas añadidas después: se intentan una vez y se ignora el error si ya existen */
 const MIGRATIONS = [
-  "ALTER TABLE sessions ADD COLUMN model TEXT DEFAULT ''",
-  "ALTER TABLE sessions ADD COLUMN osv TEXT DEFAULT ''",
-  "ALTER TABLE sessions ADD COLUMN bver TEXT DEFAULT ''",
   "ALTER TABLE msgs ADD COLUMN cid TEXT DEFAULT ''",
-  "ALTER TABLE msgs ADD COLUMN uname TEXT DEFAULT ''",
-  "ALTER TABLE users ADD COLUMN email TEXT DEFAULT ''",
-  "ALTER TABLE users ADD COLUMN loc_src TEXT DEFAULT ''",
+];
+/* Limpieza de datos antiguos (una vez por arranque; si una columna ya no existe, se ignora el error):
+   borra cuentas, correos y ubicaciones, y vacía los datos de huella que ya no se recogen. */
+const CLEANUP = [
+  "DROP TABLE IF EXISTS users",
+  "DROP TABLE IF EXISTS acc_sessions",
+  "UPDATE sessions SET region='', city='', isp='', tz='', screen='', model='', osv='', bver='' WHERE COALESCE(region,'')<>'' OR COALESCE(city,'')<>'' OR COALESCE(isp,'')<>'' OR COALESCE(tz,'')<>'' OR COALESCE(screen,'')<>'' OR COALESCE(model,'')<>'' OR COALESCE(osv,'')<>'' OR COALESCE(bver,'')<>''",
+  "UPDATE msgs SET country='', city='', dev='', uname='' WHERE COALESCE(country,'')<>'' OR COALESCE(city,'')<>'' OR COALESCE(dev,'')<>'' OR COALESCE(uname,'')<>''",
+  "UPDATE bans SET city='', isp='' WHERE COALESCE(city,'')<>'' OR COALESCE(isp,'')<>''",
+  "UPDATE blocks SET city='', dev='' WHERE COALESCE(city,'')<>'' OR COALESCE(dev,'')<>''",
 ];
 let schemaReady = false;
 async function ensureSchema(env) {
@@ -329,23 +340,11 @@ async function ensureSchema(env) {
   for (const m of MIGRATIONS) {
     try { await env.DB.prepare(m).run(); } catch (e) { /* la columna ya existe */ }
   }
+  for (const c of CLEANUP) {
+    try { await env.DB.prepare(c).run(); } catch (e) { /* esa columna o tabla ya no existe */ }
+  }
+  try { await env.DB.prepare("DELETE FROM msgs WHERE ts < ?1").bind(Date.now() - MSG_DAYS * 86400000).run(); } catch (e) { /* no es crítico */ }
   schemaReady = true;
-}
-
-/* Nombres comerciales de algunos móviles (el navegador solo da el código del modelo) */
-const MODELS = {
-  "SM-A556": "Galaxy A55", "SM-A546": "Galaxy A54", "SM-A536": "Galaxy A53", "SM-A356": "Galaxy A35",
-  "SM-A346": "Galaxy A34", "SM-A256": "Galaxy A25", "SM-A156": "Galaxy A15",
-  "SM-S928": "Galaxy S24 Ultra", "SM-S926": "Galaxy S24+", "SM-S921": "Galaxy S24",
-  "SM-S918": "Galaxy S23 Ultra", "SM-S916": "Galaxy S23+", "SM-S911": "Galaxy S23",
-  "SM-S908": "Galaxy S22 Ultra", "SM-S906": "Galaxy S22+", "SM-S901": "Galaxy S22",
-  "SM-G998": "Galaxy S21 Ultra", "SM-G996": "Galaxy S21+", "SM-G991": "Galaxy S21",
-};
-function prettyModel(raw) {
-  const m = String(raw || "");
-  if (!/^[\w .+\-]{1,40}$/.test(m)) return "";
-  const name = MODELS[m.slice(0, 7).toUpperCase()];
-  return name ? name + " (" + m + ")" : m;
 }
 
 function parseUA(ua) {
@@ -368,13 +367,7 @@ function parseUA(ua) {
   let device = "Ordenador";
   if (/iPad|Tablet/.test(ua) || (/Android/.test(ua) && !/Mobile/.test(ua))) device = "Tablet";
   else if (/Mobi|iPhone|Android/.test(ua)) device = "Móvil";
-  let bver = "";
-  const bm = ua.match(/(?:Edg|OPR|Firefox|FxiOS|CriOS|Chrome|SamsungBrowser)\/(\d+)/) || (browser === "Safari" ? ua.match(/Version\/(\d+)/) : null);
-  if (bm) bver = bm[1];
-  let osv = "";
-  if (os === "iOS") { const m = ua.match(/OS (\d+)[_.](\d+)/); if (m) osv = m[1] + "." + m[2]; }
-  else if (os === "Android") { const m = ua.match(/Android (\d+)/); if (m) osv = m[1]; }
-  return { bot, os, browser, device, bver, osv };
+  return { bot, os, browser, device };
 }
 
 function ipId(env, ip) {
@@ -411,30 +404,18 @@ async function recordTrack(request, env, ip) {
   const act = Math.max(0, Math.min(86400, Math.floor(Number(b.act) || 0)));
   const path = String(b.path || "/").slice(0, 120);
   const ref = /^[a-z0-9.-]{3,100}$/i.test(String(b.ref || "")) ? String(b.ref).toLowerCase() : "";
-  const scr = /^\d{2,5}x\d{2,5}$/.test(String(b.scr || "")) ? String(b.scr) : "";
   const lang = /^[a-zA-Z-]{2,10}$/.test(String(b.lang || "")) ? String(b.lang) : "";
-  const tz = /^[A-Za-z_\/+-]{1,40}$/.test(String(b.tz || "")) ? String(b.tz) : "";
   const ipHash = await ipId(env, ip);
-  const model = prettyModel(b.mdl);
-  let osv = p.osv;
-  const pv = String(b.osv || "");
-  if (/^\d+(\.\d+){0,3}$/.test(pv)) {
-    const maj = parseInt(pv, 10);
-    if (p.os === "Windows") osv = maj >= 13 ? "11" : maj >= 1 ? "10" : osv;
-    else if (p.os === "Android" || p.os === "macOS" || p.os === "ChromeOS") osv = String(maj);
-  }
   await ensureSchema(env);
 
   const stmts = [
     env.DB.prepare(
-      "INSERT INTO sessions (sid,vid,first_ts,last_ts,dur,pages,msgs,voice,country,region,city,isp,tz,device,os,browser,screen,lang,ref,landing,ip_hash,recurrent,model,osv,bver) " +
-      "VALUES (?1,?2,?3,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24) " +
-      "ON CONFLICT(sid) DO UPDATE SET last_ts=?3, dur=MAX(dur,?4), pages=pages+?5, msgs=msgs+?6, voice=voice+?7, " +
-      "model=COALESCE(NULLIF(?22,''),model), osv=COALESCE(NULLIF(?23,''),osv), bver=COALESCE(NULLIF(?24,''),bver)"
+      "INSERT INTO sessions (sid,vid,first_ts,last_ts,dur,pages,msgs,voice,country,device,os,browser,lang,ref,landing,ip_hash,recurrent) " +
+      "VALUES (?1,?2,?3,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) " +
+      "ON CONFLICT(sid) DO UPDATE SET last_ts=?3, dur=MAX(dur,?4), pages=pages+?5, msgs=msgs+?6, voice=voice+?7"
     ).bind(
       sid, vid, now, act, type === "view" ? 1 : 0, type === "msg" ? 1 : 0, type === "voice" ? 1 : 0,
-      String(cf.country || ""), String(cf.region || ""), String(cf.city || ""), String(cf.asOrganization || "").slice(0, 80),
-      tz, p.device, p.os, p.browser, scr, lang, ref, path, ipHash, b.ret === 1 ? 1 : 0, model, osv || "", p.bver || ""
+      String(cf.country || ""), p.device, p.os, p.browser, lang, ref, path, ipHash, b.ret === 1 ? 1 : 0
     ),
   ];
   if (type !== "ping") {
@@ -468,23 +449,17 @@ async function adminStats(env, days) {
     q("SELECT date(first_ts/1000,'unixepoch') d, COUNT(*) sessions, COUNT(DISTINCT vid) visitors, COALESCE(SUM(msgs),0) msgs FROM sessions WHERE first_ts >= ?1 GROUP BY d ORDER BY d", since),
     q("SELECT CAST(strftime('%H', first_ts/1000,'unixepoch') AS INTEGER) h, COUNT(*) n FROM sessions WHERE first_ts >= ?1 GROUP BY h", since),
     top(unk("country")),
-    top("CASE WHEN city='' THEN '(desconocido)' ELSE city || ' (' || country || ')' END"),
     top(unk("device")),
-    top("os || CASE WHEN COALESCE(osv,'')<>'' THEN ' ' || osv ELSE '' END"),
+    top(unk("os")),
     top(unk("browser")),
     top("COALESCE(NULLIF(ref,''),'Directo / sin origen')"),
     top(unk("lang")),
-    top(unk("screen")),
-    top(unk("tz")),
-    top(unk("isp")),
     q("SELECT COALESCE(NULLIF(json_extract(data,'$.tier'),''),'?') k, COUNT(*) n FROM events WHERE type='msg' AND ts >= ?1 GROUP BY k ORDER BY n DESC", since),
     q("SELECT COALESCE(SUM(json_extract(data,'$.web')),0) web, COALESCE(SUM(json_extract(data,'$.council')),0) council, COUNT(*) total FROM events WHERE type='msg' AND ts >= ?1", since),
-    q("SELECT sid, vid, first_ts, last_ts, dur, pages, msgs, voice, country, region, city, isp, tz, device, os, browser, screen, lang, ref, landing, ip_hash, recurrent, model, osv, bver FROM sessions ORDER BY last_ts DESC LIMIT 60"),
-    q("SELECT h, fails, banned, first_ts, last_ts, banned_ts, country, city, isp, ua FROM bans ORDER BY banned DESC, last_ts DESC LIMIT 30"),
-    q("SELECT model k, COUNT(*) n FROM sessions WHERE first_ts >= ?1 AND COALESCE(model,'')<>'' GROUP BY k ORDER BY n DESC LIMIT 12", since),
-    q("SELECT id, ts, h, sid, cid, uname, text, country, city, dev FROM msgs ORDER BY ts DESC LIMIT 500"),
-    q("SELECT h, kind, text, ts, ack, country, city, dev FROM blocks ORDER BY ts DESC LIMIT 50"),
-    q("SELECT name, email, created, last_ts, lat, lon, loc_ts, loc_src FROM users ORDER BY last_ts DESC LIMIT 200"),
+    q("SELECT sid, vid, first_ts, last_ts, dur, pages, msgs, voice, country, device, os, browser, lang, ref, landing, ip_hash, recurrent FROM sessions ORDER BY last_ts DESC LIMIT 60"),
+    q("SELECT h, fails, banned, first_ts, last_ts, banned_ts, country, ua FROM bans ORDER BY banned DESC, last_ts DESC LIMIT 30"),
+    q("SELECT id, ts, h, sid, cid, text FROM msgs ORDER BY ts DESC LIMIT 500"),
+    q("SELECT h, kind, text, ts, ack, country FROM blocks ORDER BY ts DESC LIMIT 50"),
   ]);
   const r = (i) => (out[i] && out[i].results) || [];
   const rows = (i) => r(i).map((x) => ({ k: x.k, n: x.n }));
@@ -496,23 +471,17 @@ async function adminStats(env, days) {
     daily: r(2),
     hours: r(3),
     countries: rows(4),
-    cities: rows(5),
-    devices: rows(6),
-    systems: rows(7),
-    browsers: rows(8),
-    referrers: rows(9),
-    languages: rows(10),
-    screens: rows(11),
-    timezones: rows(12),
-    isps: rows(13),
-    tiers: rows(14),
-    features: r(15)[0] || {},
-    recent: r(16).map((x) => ({ ...x, vid: String(x.vid).slice(0, 6) })),
-    bans: r(17),
-    models: rows(18),
-    messages: r(19),
-    blocks: r(20),
-    users: r(21),
+    devices: rows(5),
+    systems: rows(6),
+    browsers: rows(7),
+    referrers: rows(8),
+    languages: rows(9),
+    tiers: rows(10),
+    features: r(11)[0] || {},
+    recent: r(12).map((x) => ({ ...x, vid: String(x.vid).slice(0, 6) })),
+    bans: r(13),
+    messages: r(14),
+    blocks: r(15),
   };
 }
 
@@ -529,158 +498,93 @@ async function modLookup(env, ip) {
   }
 }
 
-async function logMsg(env, h, sid, cid, uname, text, cf, ua) {
+/* Guarda el texto del mensaje 7 días (solo para moderar), con la huella de la conexión y nada más */
+async function logMsg(env, h, sid, cid, text) {
   try {
-    const p = parseUA(ua);
     const now = Date.now();
-    await env.DB.prepare("INSERT INTO msgs (ts,h,sid,text,country,city,dev,cid,uname) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)")
-      .bind(now, h, sid, text.slice(0, 2000), String((cf && cf.country) || ""), String((cf && cf.city) || ""), p.device + " · " + p.os + " · " + p.browser, cid, uname).run();
-    if (Math.random() < 0.02) await env.DB.prepare("DELETE FROM msgs WHERE ts < ?1").bind(now - 30 * 86400000).run();
+    await env.DB.prepare("INSERT INTO msgs (ts,h,sid,text,cid) VALUES (?1,?2,?3,?4,?5)")
+      .bind(now, h, sid, text.slice(0, 2000), cid).run();
+    if (Math.random() < 0.05) await env.DB.prepare("DELETE FROM msgs WHERE ts < ?1").bind(now - MSG_DAYS * 86400000).run();
   } catch (e) { /* no es crítico */ }
 }
 
-/* ---------- Cuentas de usuario (solo usuario y contraseña, sin correo) ---------- */
-const ACC_STRICT = new Map();
-const ACC_LOOSE = new Map();
-const USER_RE = /^[a-zA-Z0-9_.-]{3,20}$/;
-const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/;
-/* "" si no hay correo, null si no es válido */
-function cleanEmail(v) {
-  v = String(v || "").trim().toLowerCase();
-  if (!v) return "";
-  return v.length <= 100 && EMAIL_RE.test(v) ? v : null;
-}
-const SESSION_MS = 90 * 86400000;
-
-function toHex(buf) { return Array.from(new Uint8Array(buf)).map((x) => x.toString(16).padStart(2, "0")).join(""); }
-function randHex(n) { const a = new Uint8Array(n); crypto.getRandomValues(a); return toHex(a); }
-async function sha256Hex(s) { return toHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))); }
-async function pbkdf2Hex(pass, saltHex) {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveBits"]);
-  const salt = new Uint8Array(saltHex.match(/../g).map((x) => parseInt(x, 16)));
-  return toHex(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: 100000 }, key, 256));
-}
-async function accUser(env, token) {
+/* ---------- Avisos de errores del hub de juegos ---------- */
+const ERR_HITS = new Map();
+const NOTIFY = { err: { t: 0, n: 0 }, rep: { t: 0, n: 0 } };
+const REPORT_HITS = new Map();
+async function notify(env, text, kind) {
+  const now = Date.now(), c = NOTIFY[kind || "err"], max = kind === "rep" ? 20 : 15;
+  if (now - c.t > 3600000) { c.t = now; c.n = 0; }
+  if (++c.n > max) return; /* tope de avisos por hora (los reportes de jugadores tienen el suyo) */
+  text = String(text).replace(/@/g, "@\u200b").slice(0, 1500);
   try {
-    token = String(token || "");
-    if (!env.DB || !/^[a-f0-9]{64}$/.test(token)) return null;
-    await ensureSchema(env);
-    const th = await sha256Hex(token);
-    const row = await env.DB.prepare("SELECT u.id id, u.name name, u.lat lat, u.email email FROM acc_sessions s JOIN users u ON u.id = s.uid WHERE s.th = ?1 AND s.ts > ?2")
-      .bind(th, Date.now() - SESSION_MS).first();
-    return row || null;
-  } catch (e) { return null; }
-}
-async function newSession(env, uid) {
-  const token = randHex(32);
-  await env.DB.prepare("INSERT INTO acc_sessions (th,uid,ts) VALUES (?1,?2,?3)").bind(await sha256Hex(token), uid, Date.now()).run();
-  if (Math.random() < 0.05) await env.DB.prepare("DELETE FROM acc_sessions WHERE ts < ?1").bind(Date.now() - SESSION_MS).run();
-  return token;
+    if (env.DISCORD_WEBHOOK) {
+      await fetch(env.DISCORD_WEBHOOK, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ content: text, allowed_mentions: { parse: [] } }),
+        signal: AbortSignal.timeout(8000),
+      });
+    }
+    if (env.TG_TOKEN && env.TG_CHAT) {
+      await fetch("https://api.telegram.org/bot" + env.TG_TOKEN + "/sendMessage", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: env.TG_CHAT, text }),
+        signal: AbortSignal.timeout(8000),
+      });
+    }
+  } catch (e) { /* un aviso que falla no debe romper nada */ }
 }
 
-async function accountApi(path, request, env, ip, json) {
-  const strict = path === "/account/register" || path === "/account/login" || path === "/account/password";
-  if (!hit(strict ? ACC_STRICT : ACC_LOOSE, ip, strict ? 15 : 60)) return json({ error: "Demasiados intentos, espera un minuto" }, 429);
+/* Reporte escrito por un jugador desde el chat de ayuda: se avisa al administrador (no se guarda en la base de datos) */
+async function recordHubReport(request, env, ctx) {
+  let b;
+  try { b = JSON.parse(await request.text()); } catch { return 400; }
+  if (!b || typeof b !== "object") return 400;
+  const clean = (x, n) => String(x || "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
+  const page = /^[a-z0-9._-]{1,60}$/i.test(String(b.p || "")) ? String(b.p) : "?";
+  const text = clean(b.t, 500);
+  if (text.length < 3) return 400;
+  const errs = (Array.isArray(b.errs) ? b.errs : []).slice(0, 3).map((e) => "• " + clean(e && e.p, 40) + ": " + clean(e && e.m, 140) + (e && e.l ? " (" + clean(e.f, 60) + ":" + (parseInt(e.l, 10) || 0) + ")" : "")).join("\n");
+  const p = parseUA(request.headers.get("user-agent"));
+  if (p.bot) return 204;
+  ctx.waitUntil(notify(env, "📣 Reporte de un jugador\nPágina: " + page + "\n«" + text + "»" + (errs ? "\nÚltimos errores de su navegador:\n" + errs : "") + "\nDispositivo: " + p.device + " · " + p.os + " · " + p.browser, "rep"));
+  return 204;
+}
+
+/* Devuelve el código HTTP. Guarda cada error una sola vez (con contador) y avisa solo de los nuevos. */
+async function recordHubError(request, env, ctx) {
+  if (!env.DB) return 204;
+  let b;
+  try { b = JSON.parse(await request.text()); } catch { return 400; }
+  if (!b || typeof b !== "object") return 400;
+  const page = /^[a-z0-9._-]{1,60}$/i.test(String(b.p || "")) ? String(b.p) : "?";
+  const msg = String(b.m || "").replace(/\s+/g, " ").trim().slice(0, 300);
+  const file = String(b.f || "").slice(0, 120);
+  const line = Math.max(0, Math.min(1e6, parseInt(b.l, 10) || 0));
+  if (!msg) return 400;
+  const sig = await shortHash(page + "|" + msg + "|" + file + "|" + line);
+  const p = parseUA(request.headers.get("user-agent"));
+  if (p.bot) return 204;
   await ensureSchema(env);
-  let b = {};
-  try { b = await request.json(); } catch {}
   const now = Date.now();
-
-  if (path === "/account/register") {
-    const name = String(b.user || "").trim();
-    const pass = String(b.pass || "");
-    if (!USER_RE.test(name)) return json({ error: "El usuario debe tener de 3 a 20 caracteres: letras, números, punto, guion o guion bajo." }, 400);
-    if (pass.length < 6 || pass.length > 100) return json({ error: "La contraseña debe tener entre 6 y 100 caracteres." }, 400);
-    const email = cleanEmail(b.email);
-    if (email === null) return json({ error: "El correo no parece válido." }, 400);
-    const lc = name.toLowerCase();
-    const exists = await env.DB.prepare("SELECT 1 x FROM users WHERE name_lc = ?1").bind(lc).first();
-    if (exists) return json({ error: "Ese usuario ya existe, prueba con otro." }, 409);
-    const salt = randHex(16), id = randHex(8);
-    const hash = await pbkdf2Hex(pass, salt);
-    try {
-      await env.DB.prepare("INSERT INTO users (id,name,name_lc,salt,hash,created,last_ts,email) VALUES (?1,?2,?3,?4,?5,?6,?6,?7)").bind(id, name, lc, salt, hash, now, email).run();
-    } catch (e) {
-      return json({ error: "Ese usuario ya existe, prueba con otro." }, 409);
-    }
-    return json({ ok: true, user: name, token: await newSession(env, id), loc: false, email });
+  const row = await env.DB.prepare("SELECT n FROM hub_errors WHERE sig = ?1").bind(sig).first();
+  if (row) {
+    await env.DB.prepare("UPDATE hub_errors SET n = n + 1, last_ts = ?2 WHERE sig = ?1").bind(sig, now).run();
+    return 204;
   }
-
-  if (path === "/account/login") {
-    const lc = String(b.user || "").trim().toLowerCase();
-    const pass = String(b.pass || "").slice(0, 100);
-    const row = USER_RE.test(lc) ? await env.DB.prepare("SELECT id, name, salt, hash, lat, email FROM users WHERE name_lc = ?1").bind(lc).first() : null;
-    const hash = await pbkdf2Hex(pass, row ? row.salt : "00".repeat(16));
-    if (!row || !safeEq(hash, row.hash)) return json({ error: "Usuario o contraseña incorrectos." }, 401);
-    await env.DB.prepare("UPDATE users SET last_ts = ?1 WHERE id = ?2").bind(now, row.id).run();
-    return json({ ok: true, user: row.name, token: await newSession(env, row.id), loc: row.lat != null, email: row.email || "" });
-  }
-
-  const acc = await accUser(env, b.token);
-  if (!acc) return json({ error: "Sesión caducada" }, 401);
-
-  if (path === "/account/me") {
-    await env.DB.prepare("UPDATE users SET last_ts = ?1 WHERE id = ?2").bind(now, acc.id).run();
-    return json({ ok: true, user: acc.name, loc: acc.lat != null, email: acc.email || "" });
-  }
-  if (path === "/account/email") {
-    const email = cleanEmail(b.email);
-    if (email === null) return json({ error: "El correo no parece válido." }, 400);
-    await env.DB.prepare("UPDATE users SET email = ?1 WHERE id = ?2").bind(email, acc.id).run();
-    return json({ ok: true, email });
-  }
-  if (path === "/account/password") {
-    const oldp = String(b.oldpass || "").slice(0, 100), np = String(b.newpass || "");
-    if (np.length < 6 || np.length > 100) return json({ error: "La contraseña nueva debe tener entre 6 y 100 caracteres." }, 400);
-    const row = await env.DB.prepare("SELECT salt, hash FROM users WHERE id = ?1").bind(acc.id).first();
-    if (!row || !safeEq(await pbkdf2Hex(oldp, row.salt), row.hash)) return json({ error: "La contraseña actual no es correcta." }, 401);
-    const salt = randHex(16), hash = await pbkdf2Hex(np, salt);
-    await env.DB.batch([
-      env.DB.prepare("UPDATE users SET salt = ?1, hash = ?2 WHERE id = ?3").bind(salt, hash, acc.id),
-      env.DB.prepare("DELETE FROM acc_sessions WHERE uid = ?1 AND th <> ?2").bind(acc.id, await sha256Hex(String(b.token))),
-    ]);
-    return json({ ok: true });
-  }
-  if (path === "/account/logout") {
-    await env.DB.prepare("DELETE FROM acc_sessions WHERE th = ?1").bind(await sha256Hex(String(b.token))).run();
-    return json({ ok: true });
-  }
-  if (path === "/account/location") {
-    if (b.clear === true) {
-      await env.DB.prepare("UPDATE users SET lat = NULL, lon = NULL, loc_ts = NULL, loc_src = '' WHERE id = ?1").bind(acc.id).run();
-      return json({ ok: true, loc: false });
-    }
-    if (b.ip === true) {
-      /* sin GPS ni permiso del dispositivo: zona aproximada según la conexión (a nivel de ciudad) */
-      const cf = request.cf || {};
-      const ilat = Number(cf.latitude), ilon = Number(cf.longitude);
-      if (!Number.isFinite(ilat) || !Number.isFinite(ilon)) return json({ error: "No he podido deducir tu zona por la conexión." }, 400);
-      await env.DB.prepare("UPDATE users SET lat = ?1, lon = ?2, loc_ts = ?3, loc_src = 'ip' WHERE id = ?4")
-        .bind(Math.round(ilat * 100) / 100, Math.round(ilon * 100) / 100, now, acc.id).run();
-      return json({ ok: true, loc: true });
-    }
-    const lat = Number(b.lat), lon = Number(b.lon);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return json({ error: "Ubicación no válida" }, 400);
-    /* se redondea a 2 decimales (≈1 km): precisa para saber la zona, pero no la casa */
-    const rl = Math.round(lat * 100) / 100, ro = Math.round(lon * 100) / 100;
-    await env.DB.prepare("UPDATE users SET lat = ?1, lon = ?2, loc_ts = ?3, loc_src = 'device' WHERE id = ?4").bind(rl, ro, now, acc.id).run();
-    return json({ ok: true, loc: true });
-  }
-  if (path === "/account/delete") {
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM msgs WHERE uname = ?1").bind(acc.name),
-      env.DB.prepare("DELETE FROM acc_sessions WHERE uid = ?1").bind(acc.id),
-      env.DB.prepare("DELETE FROM users WHERE id = ?1").bind(acc.id),
-    ]);
-    return json({ ok: true });
-  }
-  return json({ error: "No encontrado" }, 404);
+  await env.DB.prepare("INSERT INTO hub_errors (sig,page,msg,file,line,n,first_ts,last_ts,ua) VALUES (?1,?2,?3,?4,?5,1,?6,?6,?7)")
+    .bind(sig, page, msg, file, line, now, p.device + " · " + p.os + " · " + p.browser).run();
+  if (Math.random() < 0.02) await env.DB.prepare("DELETE FROM hub_errors WHERE last_ts < ?1").bind(now - 90 * 86400000).run();
+  ctx.waitUntil(notify(env, "🐞 Error nuevo en el hub\nPágina: " + page + "\n" + msg + "\n" + (file || "script en línea") + (line ? ":" + line : "") + "\nDispositivo: " + p.device + " · " + p.os + " · " + p.browser));
+  return 204;
 }
 
 export default {
   async fetch(request, env, ctx) {
+    const origin = request.headers.get("Origin") || "";
+    const fromHub = hubOrigins(env).indexOf(origin) !== -1;
     const cors = {
-      "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
+      "Access-Control-Allow-Origin": fromHub ? origin : ALLOWED_ORIGIN,
       "Access-Control-Allow-Methods": "POST, OPTIONS",
       "Access-Control-Allow-Headers": "content-type, authorization",
       "Vary": "Origin",
@@ -692,7 +596,7 @@ export default {
       });
 
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
-    if (request.method !== "POST" || request.headers.get("Origin") !== ALLOWED_ORIGIN) {
+    if (request.method !== "POST" || (origin !== ALLOWED_ORIGIN && !fromHub)) {
       return json({ error: "No permitido" }, 403);
     }
     if (!env.GROQ_API_KEY) return json({ error: "Falta el secreto GROQ_API_KEY" }, 500);
@@ -706,6 +610,29 @@ export default {
     const reqUrl = new URL(request.url);
     const path = reqUrl.pathname;
 
+    /* La web del hub solo puede usar el chat de ayuda, el aviso de errores y la lista de errores del administrador */
+    if (fromHub && path !== "/" && path !== "/hub/error" && path !== "/hub/report" && path !== "/admin/errors") {
+      return json({ error: "No permitido" }, 403);
+    }
+
+    /* Reportes escritos por jugadores */
+    if (path === "/hub/report") {
+      if (!fromHub) return json({ error: "No permitido" }, 403);
+      if (!hit(REPORT_HITS, ip, 3)) return new Response(null, { status: 429, headers: cors });
+      let status = 204;
+      try { status = await recordHubReport(request, env, ctx); } catch (e) { status = 500; }
+      return new Response(null, { status, headers: cors });
+    }
+
+    /* Avisos de errores del hub */
+    if (path === "/hub/error") {
+      if (!fromHub) return json({ error: "No permitido" }, 403);
+      if (!hit(ERR_HITS, ip, 12)) return new Response(null, { status: 429, headers: cors });
+      let status = 204;
+      try { status = await recordHubError(request, env, ctx); } catch (e) { status = 500; }
+      return new Response(null, { status, headers: cors });
+    }
+
     /* Analítica: registro de visitas (solo llega si la persona aceptó las cookies) */
     if (path === "/track") {
       if (!hit(TRACK_HITS, ip, 120)) return new Response(null, { status: 429, headers: cors });
@@ -715,7 +642,7 @@ export default {
     }
 
     /* Panel de administración: protegido por ADMIN_TOKEN, con bloqueo tras MAX_FAILS fallos */
-    if (path === "/admin/stats" || path === "/admin/bans" || path === "/admin/mod" || path === "/admin/users") {
+    if (path === "/admin/stats" || path === "/admin/bans" || path === "/admin/mod" || path === "/admin/errors") {
       if (!hit(ADMIN_HITS, ip, 20)) return json({ error: "Demasiados intentos, espera un minuto" }, 429);
       if (!env.ADMIN_TOKEN) return json({ error: "Falta el secreto ADMIN_TOKEN en el Worker" }, 500);
       if (!env.DB) return json({ error: "Falta la base de datos D1 (binding «DB») en el Worker" }, 500);
@@ -734,9 +661,9 @@ export default {
           const fails = (row && now - row.last_ts < 3600000 ? row.fails : 0) + 1;
           const ban = fails >= MAX_FAILS ? 1 : 0;
           await env.DB.prepare(
-            "INSERT INTO bans (h,fails,banned,first_ts,last_ts,banned_ts,country,city,isp,ua) VALUES (?1,?2,?3,?4,?4,?5,?6,?7,?8,?9) " +
-            "ON CONFLICT(h) DO UPDATE SET fails=?2, banned=?3, last_ts=?4, banned_ts=CASE WHEN ?3=1 THEN ?4 ELSE banned_ts END, country=?6, city=?7, isp=?8, ua=?9"
-          ).bind(h, fails, ban, now, ban ? now : 0, String(cf.country || ""), String(cf.city || ""), String(cf.asOrganization || "").slice(0, 80), p.device + " · " + p.os + " · " + p.browser).run();
+            "INSERT INTO bans (h,fails,banned,first_ts,last_ts,banned_ts,country,ua) VALUES (?1,?2,?3,?4,?4,?5,?6,?7) " +
+            "ON CONFLICT(h) DO UPDATE SET fails=?2, banned=?3, last_ts=?4, banned_ts=CASE WHEN ?3=1 THEN ?4 ELSE banned_ts END, country=?6, ua=?7"
+          ).bind(h, fails, ban, now, ban ? now : 0, String(cf.country || ""), p.device + " · " + p.os + " · " + p.browser).run();
           if (ban) return json({ error: BLOCKED, banned: true }, 403);
           const left = MAX_FAILS - fails;
           return json({ error: "Clave incorrecta. Te quedan " + left + (left === 1 ? " intento." : " intentos.") }, 401);
@@ -745,6 +672,15 @@ export default {
 
         let b = {};
         try { b = await request.json(); } catch {}
+
+        if (path === "/admin/errors") {
+          if (b.action === "clear") {
+            await env.DB.prepare("DELETE FROM hub_errors").run();
+            return json({ ok: true });
+          }
+          const rows = await env.DB.prepare("SELECT sig, page, msg, file, line, n, first_ts, last_ts, ua FROM hub_errors ORDER BY last_ts DESC LIMIT 100").all();
+          return json({ errors: (rows && rows.results) || [] });
+        }
 
         if (path === "/admin/bans") {
           if (b.action === "unban" && /^[a-f0-9]{16}$/.test(String(b.id || ""))) {
@@ -768,39 +704,12 @@ export default {
           }
           if (b.action !== "ban" && b.action !== "warn") return json({ error: "Acción no válida" }, 400);
           if (b.action === "warn" && !text) return json({ error: "Escribe el texto del aviso" }, 400);
-          const m = await env.DB.prepare("SELECT country, city, dev FROM msgs WHERE h = ?1 ORDER BY ts DESC LIMIT 1").bind(target).first();
-          const s2 = m ? null : await env.DB.prepare("SELECT country, city, device || ' · ' || os || ' · ' || browser AS dev FROM sessions WHERE ip_hash = ?1 ORDER BY last_ts DESC LIMIT 1").bind(target).first();
-          const info = m || s2 || {};
+          const s2 = await env.DB.prepare("SELECT country FROM sessions WHERE ip_hash = ?1 ORDER BY last_ts DESC LIMIT 1").bind(target).first();
           await env.DB.prepare(
-            "INSERT INTO blocks (h,kind,text,ts,ack,country,city,dev) VALUES (?1,?2,?3,?4,0,?5,?6,?7) " +
-            "ON CONFLICT(h) DO UPDATE SET kind=?2, text=?3, ts=?4, ack=0, country=?5, city=?6, dev=?7"
-          ).bind(target, b.action, text, now, String(info.country || ""), String(info.city || ""), String(info.dev || "")).run();
+            "INSERT INTO blocks (h,kind,text,ts,ack,country) VALUES (?1,?2,?3,?4,0,?5) " +
+            "ON CONFLICT(h) DO UPDATE SET kind=?2, text=?3, ts=?4, ack=0, country=?5"
+          ).bind(target, b.action, text, now, String((s2 && s2.country) || "")).run();
           return json({ ok: true });
-        }
-
-        if (path === "/admin/users") {
-          const nm = String(b.name || "");
-          if (!USER_RE.test(nm)) return json({ error: "Usuario no válido" }, 400);
-          const u = await env.DB.prepare("SELECT id, name FROM users WHERE name_lc = ?1").bind(nm.toLowerCase()).first();
-          if (!u) return json({ error: "Ese usuario no existe" }, 404);
-          if (b.action === "reset") {
-            const temp = randHex(5);
-            const salt = randHex(16), hash = await pbkdf2Hex(temp, salt);
-            await env.DB.batch([
-              env.DB.prepare("UPDATE users SET salt = ?1, hash = ?2 WHERE id = ?3").bind(salt, hash, u.id),
-              env.DB.prepare("DELETE FROM acc_sessions WHERE uid = ?1").bind(u.id),
-            ]);
-            return json({ ok: true, temp });
-          }
-          if (b.action === "delete") {
-            await env.DB.batch([
-              env.DB.prepare("DELETE FROM msgs WHERE uname = ?1").bind(u.name),
-              env.DB.prepare("DELETE FROM acc_sessions WHERE uid = ?1").bind(u.id),
-              env.DB.prepare("DELETE FROM users WHERE id = ?1").bind(u.id),
-            ]);
-            return json({ ok: true });
-          }
-          return json({ error: "Acción no válida" }, 400);
         }
 
         const days = [1, 7, 30, 90].includes(b.days) ? b.days : 7;
@@ -814,13 +723,6 @@ export default {
     const mod = await modLookup(env, ip);
     if (mod.blk && mod.blk.kind === "ban") {
       return json({ error: "Tu acceso a Ekovozia ha sido suspendido" + (mod.blk.text ? ". Motivo: " + mod.blk.text : ""), banned: true }, 403);
-    }
-
-    /* Cuentas de usuario */
-    if (path.indexOf("/account/") === 0) {
-      if (!env.DB) return json({ error: "Las cuentas no están disponibles (falta la base de datos)" }, 500);
-      try { return await accountApi(path, request, env, ip, json); }
-      catch (e) { return json({ error: "Error de cuentas", detail: String(e && e.message ? e.message : e).slice(0, 200) }, 500); }
     }
 
     /* Audio -> texto (con idioma opcional) */
@@ -867,6 +769,7 @@ export default {
       return json({ error: "JSON inválido" }, 400);
     }
 
+    if (fromHub) { body.council = false; body.search = false; body.stream = false; body.tier = "pro"; } /* el hub usa el modelo Pro, sin búsqueda */
     const lim = limited(body.council === true ? 4 : body.search === true ? 2 : 1);
     if (lim) return lim;
 
@@ -885,17 +788,17 @@ export default {
     if (!messages.length || messages[messages.length - 1].role !== "user") {
       return json({ error: "Mensajes inválidos", model, tier }, 400);
     }
-    let system = String(body.system || "").slice(0, 2000);
-    if (system.indexOf("Eres Ekovozia") !== -1) system = STYLE;
+    let system = String(body.system || "").slice(0, fromHub ? 9000 : 2000); /* el hub manda un prompt más largo con la guía de cada juego */
+    if (fromHub) system = system.replace(/Eres Ekovozia/g, "Eres el asistente"); /* el hub usa su propia personalidad, no la de Ekovozia */
+    else if (system.indexOf("Eres Ekovozia") !== -1) system = STYLE;
     const lastUser = messages[messages.length - 1].content;
 
-    /* Moderación: registra el mensaje (30 días) y entrega el aviso pendiente, si lo hay */
+    /* Moderación: registra el mensaje (7 días) y entrega el aviso pendiente, si lo hay */
     let modWarning = "";
     if (system === STYLE && env.DB && mod.h) {
       const sidIn = /^[a-z0-9]{8,40}$/i.test(String(body.sid || "")) ? String(body.sid) : "";
       const cidIn = /^[a-z0-9]{4,40}$/i.test(String(body.cid || "")) ? String(body.cid) : "";
-      const acc = await accUser(env, body.token);
-      ctx.waitUntil(logMsg(env, mod.h, sidIn, cidIn, acc ? acc.name : "", lastUser, request.cf, request.headers.get("user-agent")));
+      ctx.waitUntil(logMsg(env, mod.h, sidIn, cidIn, lastUser));
       if (mod.blk && mod.blk.kind === "warn" && !mod.blk.ack) {
         modWarning = "⚠️ Aviso del administrador: " + mod.blk.text;
         ctx.waitUntil((async () => {
@@ -913,7 +816,7 @@ export default {
       context += "\n[" + sources.length + "] " + title + " — " + url + "\n" + text + "\n";
     };
 
-    const urls = Array.from(new Set(lastUser.match(/https?:\/\/[^\s<>"')\]]+/g) || [])).slice(0, 2);
+    const urls = fromHub ? [] : Array.from(new Set(lastUser.match(/https?:\/\/[^\s<>"')\]]+/g) || [])).slice(0, 2);
     for (const u of urls) {
       const page = await readUrl(u);
       if (page) addSource(page.title, u, page.text);
@@ -1056,7 +959,7 @@ export default {
       }
 
       /* Respuesta normal, con salto automático si se agota un modelo */
-      const res = await ask(env, model, system2, messages, 3000);
+      const res = await ask(env, model, system2, messages, fromHub ? 2000 : 3000);
       if (!res || !res.ok) {
         return json({ error: "Error del modelo", detail: String((res && res.error) || "sin detalle").slice(0, 300), model, tier }, res && res.status === 429 ? 429 : 502);
       }
