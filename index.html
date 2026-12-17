@@ -12,7 +12,9 @@
 <link rel="canonical" href="https://ekovozia.pages.dev/">
 <link rel="icon" type="image/png" sizes="512x512" href="/logo.png">
 <link rel="shortcut icon" href="/logo.png">
-<link rel="apple-touch-icon" href="/logo.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="search" type="application/opensearchdescription+xml" title="Ekovozia" href="/opensearch.xml">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ekovozia">
 <meta property="og:title" content="Ekovozia - Asistente de IA con voz">
@@ -1588,6 +1590,20 @@ textarea:focus-visible { outline: none; }
   chats = loadAll();
   renderList();
   refresh();
+
+  /* Buscador del navegador: https://ekovozia.pages.dev/?q=pregunta envía la pregunta sola */
+  try {
+    var qp = new URLSearchParams(location.search).get("q");
+    if (qp && qp.trim()) {
+      history.replaceState(null, "", location.pathname);
+      setTimeout(function () { send(qp.slice(0, 2000)); }, 300);
+    }
+  } catch (e) {}
+
+  /* App instalable (PWA) */
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", function () { navigator.serviceWorker.register("/sw.js").catch(function () {}); });
+  }
 })();
 </script>
 <script src="/analytics.js" defer></script>
