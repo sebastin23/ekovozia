@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   var ENDPOINT = "https://eco.x-mayor.workers.dev";
-  var CONSENT_KEY = "ekovozia-consent-v2"; // v2: texto ampliado (modelo del dispositivo), se vuelve a preguntar
+  var CONSENT_KEY = "ekovozia-consent-v2"; // v2
   var VID = "ekv_vid";      // visitante: 13 meses
   var SID = "ekv_sid";      // sesión: caduca tras 30 min sin actividad
   var running = false, vid = "", sid = "", ret = 0, act = 0, timers = [], hints = { mdl: "", osv: "" };
@@ -120,7 +120,7 @@
     banner.setAttribute("aria-label", "Cookies");
     banner.innerHTML =
       "<strong>Cookies de estadísticas</strong>" +
-      "<p>Usamos cookies propias, sin publicidad, para contar visitas: un identificador anónimo, el país, el dispositivo (tipo, modelo y versión del sistema) y cuánto tiempo usas Ekovozia. " +
+      "<p>Usamos cookies propias, sin publicidad, para contar visitas: un identificador anónimo, el país aproximado, el tipo de dispositivo, el sistema y el navegador, y cuánto tiempo usas Ekovozia. " +
       "Puedes aceptarlas o rechazarlas y cambiarlo cuando quieras. <a href=\"/acerca#privacidad\">Más información</a></p>" +
       "<div class=\"row\"><button type=\"button\" data-v=\"no\">Rechazar</button><button type=\"button\" class=\"ok\" data-v=\"yes\">Aceptar</button></div>";
     banner.addEventListener("click", function (e) {
