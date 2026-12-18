@@ -172,11 +172,16 @@ main .wrap { padding-block: 26px 18px; display: flex; flex-direction: column; ga
 .codeblock { position: relative; margin: 0 0 .8em; }
 .body .codeblock:last-child { margin-bottom: 0; }
 .codeblock pre { margin: 0; background: var(--code-bg); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; padding-top: 34px; overflow-x: auto; }
-.copycode {
-  position: absolute; top: 6px; right: 8px; font: inherit; font-size: .72rem; line-height: 1;
+.codebar { position: absolute; top: 6px; right: 8px; display: flex; gap: 6px; }
+.copycode, .previewcode {
+  font: inherit; font-size: .72rem; line-height: 1;
   color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
   padding: 5px 9px; cursor: pointer; transition: color .2s, border-color .2s;
 }
+.previewcode:hover { color: var(--accent); border-color: var(--accent); }
+.previewbox { margin-top: 8px; }
+.previewnote { margin: 0 0 6px; font-size: .72rem; color: var(--muted); }
+.previewframe { display: block; width: 100%; height: 360px; min-height: 160px; resize: vertical; overflow: auto; background: #fff; border: 1px solid var(--line); border-radius: 12px; }
 .copycode:hover { color: var(--accent); border-color: var(--accent); }
 .body pre code { background: none; padding: 0; font-size: .84rem; line-height: 1.6; }
 .body .katex { font-size: 1.05em; }
@@ -557,11 +562,17 @@ textarea:focus-visible { outline: none; }
       return "\u0001" + (maths.length - 1) + "\u0001";
     }
     var out = [];
-    String(text).split("```").forEach(function (part, i) {
+    String(text).split("```").forEach(function (part, i, arr) {
       if (i % 2 === 1) {
         var nl = part.indexOf("\n");
         var code = nl > -1 ? part.slice(nl + 1) : part;
-        out.push('<div class="codeblock"><button type="button" class="copycode" aria-label="Copiar el código">Copiar</button><pre><code>' + esc(code.replace(/\n$/, "")) + "</code></pre></div>");
+        var lang = nl > -1 ? part.slice(0, nl).trim().toLowerCase() : "";
+        var closed = i < arr.length - 1; /* el bloque ya está completo (no se está escribiendo) */
+        var canPreview = closed && (lang === "html" || lang === "htm" || /^\s*<(!doctype html|html[\s>])/i.test(code));
+        out.push('<div class="codeblock"><div class="codebar">' +
+          (canPreview ? '<button type="button" class="previewcode" aria-label="Ver una vista previa del código">Vista previa</button>' : "") +
+          '<button type="button" class="copycode" aria-label="Copiar el código">Copiar</button></div><pre><code>' +
+          esc(code.replace(/\n$/, "")) + "</code></pre></div>");
         return;
       }
       part = part
@@ -616,6 +627,33 @@ textarea:focus-visible { outline: none; }
       ta.remove();
     };
     try { navigator.clipboard.writeText(text).then(done, fallback); } catch (err) { fallback(); }
+  });
+
+  /* Vista previa de código HTML: se ejecuta aislado (sin acceso a la web, a las cookies ni a internet) */
+  var PREVIEW_CSP = "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: blob:; media-src data: blob:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'\">";
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest ? e.target.closest(".previewcode") : null;
+    if (!btn) return;
+    var wrap = btn.closest(".codeblock");
+    var pre = wrap && wrap.querySelector("pre");
+    if (!pre) return;
+    var open = wrap.querySelector(".previewbox");
+    if (open) { open.remove(); btn.textContent = "Vista previa"; return; }
+    var box = document.createElement("div");
+    box.className = "previewbox";
+    var note = document.createElement("p");
+    note.className = "previewnote";
+    note.textContent = "Código generado por IA: se ejecuta aislado dentro de este cuadro, sin internet ni acceso a Ekovozia.";
+    var fr = document.createElement("iframe");
+    fr.className = "previewframe";
+    fr.title = "Vista previa del código";
+    fr.setAttribute("sandbox", "allow-scripts");
+    fr.setAttribute("referrerpolicy", "no-referrer");
+    fr.srcdoc = PREVIEW_CSP + pre.textContent;
+    box.appendChild(note);
+    box.appendChild(fr);
+    wrap.appendChild(box);
+    btn.textContent = "Cerrar vista previa";
   });
 
   function nearBottom() { return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 140; }
