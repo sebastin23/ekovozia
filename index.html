@@ -1693,6 +1693,31 @@ textarea:focus-visible { outline: none; }
   chats = loadAll();
   renderList();
   refresh();
+
+  /* ---------- Preguntas que llegan de fuera (la extensión de Chrome) ---------- */
+  function askFromOutside(q) {
+    q = String(q || "").trim().slice(0, 8000);
+    if (!q) return;
+    if (turns.length || busy) reset();
+    closeSide();
+    send(q);
+  }
+  /* Solo se aceptan mensajes de la extensión que contiene esta página (nunca de otra web) */
+  window.addEventListener("message", function (e) {
+    if (window.parent === window || e.source !== window.parent) return;
+    if (!/^chrome-extension:\/\//.test(e.origin)) return;
+    var d = e.data;
+    if (!d || d.type !== "ekovozia-ask" || typeof d.q !== "string") return;
+    askFromOutside(d.q);
+  });
+  /* Plan B de la extensión: una pregunta corta en la dirección (?q=...) */
+  try {
+    var qParam = new URLSearchParams(location.search).get("q");
+    if (qParam) {
+      history.replaceState(null, "", location.pathname + location.hash);
+      askFromOutside(qParam.slice(0, 1500));
+    }
+  } catch (e) {}
 })();
 </script>
 <script src="/analytics.js" defer></script>
