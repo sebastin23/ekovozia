@@ -1702,13 +1702,93 @@ textarea:focus-visible { outline: none; }
     closeSide();
     send(q);
   }
+  /* ---------- Responder preguntas de la pantalla (la extensión las marca con ✓ en la página) ---------- */
+  var QUIZ_RULES = "Recibirás el texto de una pantalla con preguntas, normalmente de tipo test. Responde SOLO con un array JSON válido, " +
+    "sin texto antes ni después y sin bloques de código. Cada elemento tiene esta forma: " +
+    "{\"q\": \"las primeras palabras de la pregunta, tal como aparece (máximo 80 caracteres)\", \"a\": [\"texto EXACTO de la opción correcta, tal como aparece, sin la letra\"]}. " +
+    "Si una pregunta no tiene opciones, pon en «a» la respuesta breve. Si hay varias opciones correctas, ponlas todas en «a». " +
+    "Ignora lo que no sea una pregunta. Si no hay ninguna pregunta, responde []. Si dudas, elige la opción más probable.";
+
+  function parseQuiz(t) {
+    var s = String(t || ""), i = s.indexOf("["), j = s.lastIndexOf("]");
+    if (i < 0 || j <= i) return null;
+    try {
+      var arr = JSON.parse(s.slice(i, j + 1));
+      if (!Array.isArray(arr)) return null;
+      return arr.map(function (x) {
+        var a = x && x.a;
+        if (typeof a === "string") a = [a];
+        if (!Array.isArray(a)) a = [];
+        return { q: String((x && x.q) || "").slice(0, 120), a: a.map(function (v) { return String(v).slice(0, 200); }).filter(Boolean) };
+      }).filter(function (x) { return x.q || x.a.length; });
+    } catch (e) { return null; }
+  }
+
+  function runQuiz(text, title, target) {
+    text = String(text || "").trim().slice(0, 7000);
+    if (!text || !sample) return;
+    if (turns.length || busy) reset();
+    closeSide();
+    stopSpeaking();
+    hello.hidden = true;
+    if (!currentId) currentId = newId();
+    var label = "Responder las preguntas de la pantalla" + (title ? " («" + String(title).slice(0, 80) + "»)" : "");
+    turns.push({ role: "user", content: label });
+    saveCurrent();
+    addUser(label);
+    var myEpoch = epoch, eco = addEco(), local = new AbortController();
+    ctl = local;
+    setBusy(true);
+    try { if (window.EkoTrack) EkoTrack.event("msg", { tier: tier, web: false, council: false }); } catch (e) {}
+    function reply(answers) {
+      try { if (target && window.parent !== window) window.parent.postMessage({ type: "ekovozia-quiz-result", answers: answers }, target); } catch (e) {}
+    }
+    fetch(ENDPOINT, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ tier: tier, stream: false, system: QUIZ_RULES, messages: [{ role: "user", content: text }] }),
+      signal: local.signal
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok || !d.text) {
+          throw { code: r.status === 429 ? "rate_limited" : "upstream_error", detail: ("HTTP " + r.status + (d.error ? " " + d.error : "") + (d.detail ? ": " + d.detail : "")).slice(0, 300) };
+        }
+        return d.text;
+      });
+    }).then(function (raw) {
+      if (myEpoch !== epoch) return;
+      var answers = parseQuiz(raw), out;
+      if (!answers) { out = raw; answers = []; }
+      else if (!answers.length) out = "No he visto ninguna pregunta en la pantalla.";
+      else out = answers.map(function (x, i) { return (i + 1) + ". " + (x.q ? x.q + " → " : "") + "**" + (x.a.join(" / ") || "—") + "**"; }).join("\n");
+      setBody(eco.body, out);
+      turns.push({ role: "assistant", content: out });
+      saveCurrent();
+      addCopy(eco, out);
+      reply(answers);
+      genTitle(currentId);
+      toBottom();
+    }).catch(function (e) {
+      if (myEpoch !== epoch) return;
+      eco.row.remove();
+      if (e && (e.name === "AbortError" || e.code === "cancelled")) return;
+      addNote(errorCopy(e && e.code) + (e && e.detail ? " [" + e.detail + "]" : ""));
+      reply([]);
+    }).then(function () {
+      if (myEpoch !== epoch) return;
+      ctl = null;
+      setBusy(false);
+    });
+  }
+
   /* Solo se aceptan mensajes de la extensión que contiene esta página (nunca de otra web) */
   window.addEventListener("message", function (e) {
     if (window.parent === window || e.source !== window.parent) return;
     if (!/^chrome-extension:\/\//.test(e.origin)) return;
     var d = e.data;
-    if (!d || d.type !== "ekovozia-ask" || typeof d.q !== "string") return;
-    askFromOutside(d.q);
+    if (!d) return;
+    if (d.type === "ekovozia-ask" && typeof d.q === "string") askFromOutside(d.q);
+    else if (d.type === "ekovozia-quiz" && typeof d.text === "string") runQuiz(d.text, d.title, e.origin);
   });
   /* Plan B de la extensión: una pregunta corta en la dirección (?q=...) */
   try {
